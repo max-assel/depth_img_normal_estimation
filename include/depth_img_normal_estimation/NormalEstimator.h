@@ -25,6 +25,8 @@
 #include <yaml-cpp/yaml.h>
 
 #include <mutex>
+#include <chrono>
+#include <diagnostic_msgs/msg/diagnostic_status.hpp>
 
 #include <depth_img_normal_estimation/PinholeCamera.h>
 
@@ -63,6 +65,9 @@ class NormalEstimator
         std::mutex depth_img_mutex;
         // ros::NodeHandle nodeHandle;
         rclcpp::Node::SharedPtr nodePtr_;
+        rclcpp::Publisher<diagnostic_msgs::msg::DiagnosticStatus>::SharedPtr timing_pub_;  // per-frame stage times
+        std::chrono::steady_clock::time_point callback_begin_;
+        double convert_ms_ = 0.0;
 
         cv::Mat depth_img_padded;
 

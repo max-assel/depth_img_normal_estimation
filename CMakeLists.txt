@@ -14,6 +14,7 @@ find_package(ament_cmake REQUIRED)
 find_package(rclcpp REQUIRED)
 find_package(cv_bridge REQUIRED)
 find_package(image_transport REQUIRED)
+find_package(diagnostic_msgs REQUIRED)
 
 ## Eigen3
 find_package(Eigen3 3.3 REQUIRED NO_MODULE)
@@ -25,6 +26,7 @@ if (OPENMP_FOUND)
 endif()
 
 set(dependencies
+    diagnostic_msgs
         rclcpp
         cv_bridge
         image_transport

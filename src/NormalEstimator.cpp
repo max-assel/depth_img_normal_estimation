@@ -12,12 +12,13 @@ NormalEstimator::NormalEstimator(const rclcpp::Node::SharedPtr & nodePtr,
     image_transport::ImageTransport it(nodePtr_);
 
     // Initialize subscriber
-    depth_img_sub = it.subscribe(camera_depth_topic, 1, &NormalEstimator::depthImgCallback, this);
+    depth_img_sub = it.subscribe(camera_depth_topic, 3, &NormalEstimator::depthImgCallback, this);
 
     // Initialize publishers
-    normals_pub = it.advertise("/camera/normals", 1);
+    normals_pub = it.advertise("/camera/normals", 5);  // KEEP_LAST 1 dropped multi-MB samples not yet delivered
     normals_bgr_img_pub = it.advertise("/camera/color_normals", 1);
     filtered_depth_pub = it.advertise("/camera/depth/filtered", 1);
+    timing_pub_ = nodePtr_->create_publisher<diagnostic_msgs::msg::DiagnosticStatus>("/perception/timing", 10);
 
     // Load configs
     RCLCPP_INFO_STREAM(nodePtr_->get_logger(), "        config_path: " << config_path);
@@ -61,6 +62,7 @@ void NormalEstimator::depthImgCallback(const sensor_msgs::msg::Image::ConstShare
 
     // ROS_INFO("[NormalEstimator::depthImgCallback]");
 
+    callback_begin_ = std::chrono::steady_clock::now();
     try
     {
         depth_img_ptr = cv_bridge::toCvCopy(msg, "32FC1");
@@ -71,6 +73,7 @@ void NormalEstimator::depthImgCallback(const sensor_msgs::msg::Image::ConstShare
         return;
     }       
 
+    convert_ms_ = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - callback_begin_).count();
     runNormalEstimation();
 
 }
@@ -139,7 +142,10 @@ void NormalEstimator::runNormalEstimation()
     filtered_depth_ptr->encoding = "32FC1";
     filtered_depth_ptr->image = depth_img_preprocessed;
 
-    filtered_depth_pub.publish(filtered_depth_ptr->toImageMsg());
+    // Debug output only with subscribers (it is not part of the pipeline).
+    if (filtered_depth_pub.getNumSubscribers() > 0)
+        filtered_depth_pub.publish(filtered_depth_ptr->toImageMsg());
+    const auto normalsBegin = std::chrono::steady_clock::now();
 
     // preprocessEnd = std::chrono::steady_clock::now();
     // preprocessTimeTaken += std::chrono::duration_cast<std::chrono::microseconds>(preprocessEnd - preprocessBegin).count();
@@ -153,6 +159,7 @@ void NormalEstimator::runNormalEstimation()
     normals_ptr->image = cv::Mat(depth_img.rows, depth_img.cols, CV_32FC3, cv::Scalar(0.0, 0.0, 0.0));
 
     estimateNormals(depth_img_preprocessed, normals_ptr);
+    const auto normalsEnd = std::chrono::steady_clock::now();
 
     // checkSparsity(depth_img_preprocessed, normals_ptr);
 
@@ -164,6 +171,8 @@ void NormalEstimator::runNormalEstimation()
     //                                                             normals_ptr->image.at<cv::Vec3f>(r, c)[2]);
 
     // cv_bridge::CvImagePtr normals_bgr_ptr(new cv_bridge::CvImage);
+    if (normals_bgr_img_pub.getNumSubscribers() > 0)  // debug output only with subscribers
+    {
     normals_bgr_ptr->header = depth_img_ptr->header;                                
     normals_bgr_ptr->encoding = "rgb8";                                            
     normals_bgr_ptr->image = normals_ptr->image.clone();
@@ -174,6 +183,7 @@ void NormalEstimator::runNormalEstimation()
 
     // Then, convert to 8UC3
     normals_bgr_ptr->image.convertTo(normals_bgr_ptr->image, CV_8UC3, 255.0);
+    }
 
     // ROS_INFO("      middle colored normal: %d %d %d", normals_bgr_ptr->image.at<cv::Vec3b>(r, c)[0], 
     //                                                     normals_bgr_ptr->image.at<cv::Vec3b>(r, c)[1], 
@@ -181,6 +191,26 @@ void NormalEstimator::runNormalEstimation()
 
     // Display normals
     publishNormals(normals_ptr, normals_bgr_ptr);
+
+    // Stage times on /perception/timing (benchmarking): image conversion, preprocessing (bilateral filter and
+    // infill on hardware, a copy in simulation), normal estimation, publishing.
+    const auto end = std::chrono::steady_clock::now();
+    auto ms = [](auto a, auto b) { return std::chrono::duration<double, std::milli>(b - a).count(); };
+    diagnostic_msgs::msg::DiagnosticStatus timing;
+    timing.name = "normals";
+    timing.hardware_id = std::to_string(rclcpp::Time(depth_img_ptr->header.stamp).nanoseconds());
+    for (const auto & [key, value] : {std::make_pair("convert_ms", convert_ms_),
+                                      std::make_pair("preprocess_ms", ms(callback_begin_, normalsBegin) - convert_ms_),
+                                      std::make_pair("normals_ms", ms(normalsBegin, normalsEnd)),
+                                      std::make_pair("publish_ms", ms(normalsEnd, end)),
+                                      std::make_pair("total_ms", ms(callback_begin_, end))})
+    {
+        diagnostic_msgs::msg::KeyValue kv;
+        kv.key = key;
+        kv.value = std::to_string(value);
+        timing.values.push_back(kv);
+    }
+    timing_pub_->publish(timing);
 
     // totalEnd = std::chrono::steady_clock::now();
     // totalTimeTaken += std::chrono::duration_cast<std::chrono::microseconds>(totalEnd - totalBegin).count();
@@ -194,7 +224,8 @@ void NormalEstimator::runNormalEstimation()
 void NormalEstimator::publishNormals(const cv_bridge::CvImagePtr& normals, const cv_bridge::CvImagePtr& normals_bgr)
 {
     normals_pub.publish(normals->toImageMsg());
-    normals_bgr_img_pub.publish(normals_bgr->toImageMsg());
+    if (normals_bgr_img_pub.getNumSubscribers() > 0)
+        normals_bgr_img_pub.publish(normals_bgr->toImageMsg());
 }
 
 void NormalEstimator::estimateNormals(const cv::Mat& depth_img, cv_bridge::CvImagePtr& normals)
