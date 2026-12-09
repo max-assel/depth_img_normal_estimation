@@ -13,3 +13,9 @@ infill_filter:
 # Max depth disparity between neighboring pixels to be considered for normal estimation.
 normal_estimation:
   depth_threshold: 0.075
+  # 0 = forward differences to the next pixel; k > 0 = central differences of 3D points over +-k pixels (one-sided
+  # next to a depth jump; jump threshold depth_threshold*k). With 1 mm sim depth, forward differences tilt floor
+  # normals near the camera by ~45 deg at each quantization step. 2 since 2026-12-08: the six-world A/B raised
+  # foothold coverage on every world (stairs_L5 0.730 -> 0.768) and cut false support. The node's ROS parameter
+  # central_stride overrides this.
+  central_stride: 2

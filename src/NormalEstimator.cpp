@@ -30,6 +30,12 @@ NormalEstimator::NormalEstimator(const rclcpp::Node::SharedPtr & nodePtr,
     params.bilat_filter_sigma_color = configYamlNode["bilateral_filter"]["sigma_color"].as<float>();
     params.bilat_filter_sigma_space = configYamlNode["bilateral_filter"]["sigma_space"].as<float>();
     params.infill_filter_kernel_size = configYamlNode["infill_filter"]["kernel_size"].as<int>();
+    if (configYamlNode["normal_estimation"]["central_stride"])
+        params.central_stride = configYamlNode["normal_estimation"]["central_stride"].as<int>();
+    // ROS parameter override (e.g. from an experiment's normals_params)
+    params.central_stride = nodePtr_->get_parameter_or<int>("central_stride", params.central_stride);
+    RCLCPP_INFO_STREAM(nodePtr_->get_logger(), "        central_stride: " << params.central_stride
+                       << (params.central_stride > 0 ? " (central differences)" : " (forward differences)"));
 
     hardware_ = hardware;
 
@@ -158,7 +164,10 @@ void NormalEstimator::runNormalEstimation()
     normals_ptr->encoding = "32FC3";                                            
     normals_ptr->image = cv::Mat(depth_img.rows, depth_img.cols, CV_32FC3, cv::Scalar(0.0, 0.0, 0.0));
 
-    estimateNormals(depth_img_preprocessed, normals_ptr);
+    if (params.central_stride > 0)
+        estimateNormalsCentral(depth_img_preprocessed, normals_ptr, params.central_stride);
+    else
+        estimateNormals(depth_img_preprocessed, normals_ptr);
     const auto normalsEnd = std::chrono::steady_clock::now();
 
     // checkSparsity(depth_img_preprocessed, normals_ptr);
@@ -407,6 +416,63 @@ void NormalEstimator::estimateNormals(const cv::Mat& depth_img, cv_bridge::CvIma
     // }
 
     return;
+}
+
+/*
+*   Normals from central differences of the back-projected 3D points over +-k pixels:
+*   n = (P(r+k,c) - P(r-k,c)) x (P(r,c+k) - P(r,c-k)), the same orientation as estimateNormals.
+*   With the depth quantized to 1 mm (16UC1 from the camera / Gazebo plugin), the next pixel is only ~1 mm away on the
+*   floor close to the camera, so a forward difference to it tilts the normal by ~45 deg at every quantization step;
+*   spanning 2k pixels averages that out. A neighbor is used only if it has depth and differs from the center by at
+*   most depth_threshold * k; if one side fails (a depth jump, a hole or the image border) the difference is taken
+*   one-sided between the center and the other side, so pixels next to an edge use the surface they are on. Pixels
+*   with neither side along a direction get no normal (zero), as with estimateNormals.
+*/
+void NormalEstimator::estimateNormalsCentral(const cv::Mat& depth_img, cv_bridge::CvImagePtr& normals, int k)
+{
+    const float scale = 0.001; // depth image in mm (as estimateNormals)
+    const int rows = depth_img.rows, cols = depth_img.cols;
+    const float maxJump = params.depth_thresh * k;
+
+    // 3D point of each pixel (m, camera optical frame); zero depth = no point
+    cv::Mat points(rows, cols, CV_32FC3);
+    for (int r = 0; r < rows; r++)
+    {
+        const float* d = depth_img.ptr<float>(r);
+        cv::Vec3f* p = points.ptr<cv::Vec3f>(r);
+        for (int c = 0; c < cols; c++)
+        {
+            const float Z = d[c] * scale;
+            p[c] = cv::Vec3f((c - camera.u_0) * camera.inv_fx * Z, (r - camera.v_0) * camera.inv_fy * Z, Z);
+        }
+    }
+
+    auto usable = [&](int r, int c, float Z) {
+        if (r < 0 || r >= rows || c < 0 || c >= cols) return false;
+        const float Zn = points.at<cv::Vec3f>(r, c)[2];
+        return std::isfinite(Zn) && Zn > DELTA && std::abs(Zn - Z) <= maxJump;
+    };
+
+    for (int r = 0; r < rows; r++)
+    {
+        for (int c = 0; c < cols; c++)
+        {
+            const cv::Vec3f& P = points.at<cv::Vec3f>(r, c);
+            const float Z = P[2];
+            if (!std::isfinite(Z) || Z < DELTA) continue;
+
+            const bool right = usable(r, c + k, Z), left = usable(r, c - k, Z);
+            const bool down = usable(r + k, c, Z), up = usable(r - k, c, Z);
+            if (!(right || left) || !(down || up)) continue;
+
+            const cv::Vec3f vx = (right ? points.at<cv::Vec3f>(r, c + k) : P) - (left ? points.at<cv::Vec3f>(r, c - k) : P);
+            const cv::Vec3f vy = (down ? points.at<cv::Vec3f>(r + k, c) : P) - (up ? points.at<cv::Vec3f>(r - k, c) : P);
+            const cv::Vec3f n = vy.cross(vx);
+            const float len = cv::norm(n);
+            if (!(len > DELTA)) continue;
+            normals->image.at<cv::Vec3f>(r, c) = n / len;
+        }
+    }
 }
 
 void NormalEstimator::checkSparsity(const cv::Mat& depth_img, cv_bridge::CvImagePtr& normals_ptr)

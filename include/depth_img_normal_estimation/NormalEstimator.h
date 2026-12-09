@@ -53,6 +53,8 @@ class NormalEstimator
 
         void estimateNormals(const cv::Mat& depth_img, cv_bridge::CvImagePtr& normals);
 
+        void estimateNormalsCentral(const cv::Mat& depth_img, cv_bridge::CvImagePtr& normals, int k);
+
         void publishNormals(const cv_bridge::CvImagePtr& normals, const cv_bridge::CvImagePtr& normals_bgr);
 
         bool notReceivedDepthImage();
@@ -105,6 +107,7 @@ class NormalEstimator
         struct NormalEstimationParams
         {
             float depth_thresh;
+            int central_stride = 0; // 0: forward differences to the next pixel; k > 0: central differences over +-k pixels
 
             int bilat_filter_num_iters;
             int bilat_filter_kernel_size;

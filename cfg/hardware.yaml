@@ -13,3 +13,6 @@ infill_filter:
 # Max depth disparity between neighboring pixels to be considered for normal estimation.
 normal_estimation:
   depth_threshold: 0.05
+  # Forward differences (0) on hardware until 2-px central differences (sim default, see sim.yaml) are checked on
+  # real D435 depth.
+  central_stride: 0
