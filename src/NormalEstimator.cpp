@@ -219,6 +219,20 @@ void NormalEstimator::runNormalEstimation()
         kv.value = std::to_string(value);
         timing.values.push_back(kv);
     }
+    // Hop timing (benchmarking): monotonic end of this stage's work and its start (end - total_ms), so the evaluator
+    // can chain stages by the data's stamp and split latency into compute, waiting and transport.
+    {
+        const double t_end_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
+        double total = 0.0;
+        for (const auto & kv : timing.values) if (kv.key == "total_ms") total = std::stod(kv.value);
+        for (const auto & [key, value] : {std::make_pair("t_end_ms", t_end_ms), std::make_pair("t_begin_ms", t_end_ms - total)})
+        {
+            diagnostic_msgs::msg::KeyValue kv;
+            kv.key = key;
+            kv.value = std::to_string(value);
+            timing.values.push_back(kv);
+        }
+    }
     timing_pub_->publish(timing);
 
     // totalEnd = std::chrono::steady_clock::now();
